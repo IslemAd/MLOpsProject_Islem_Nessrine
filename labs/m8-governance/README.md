@@ -40,6 +40,79 @@ produit les preuves qu'un auditeur, un régulateur ou un client refusé pourraie
 > - Une Model Card complète et un rapport de conformité AI Act / RGPD sourcé.
 > - Un RBAC minimal pour l'InferenceService + un ExternalSecret pour les identifiants S3.
 
+## Les notions du lab en 10 minutes (à lire avant de commencer)
+
+Notre modèle marche : il est versionné, validé, servi, déployé automatiquement et surveillé.
+Mais un modèle qui décide de l'accès au crédit doit aussi prouver qu'il est **sûr**, qu'il ne
+**défavorise** pas un groupe, qu'on sait **expliquer** chaque refus, et qu'il est
+**documenté**. Ce lab produit ces preuves.
+
+![Le Lab 8 en un coup d'œil](img/00-lab8-flux.png)
+
+**Le cadre.** L'**AI Act** européen (règlement (UE) 2024/1689) classe le scoring de crédit
+**à haut risque** (annexe III, point 5 b) : gestion des risques, qualité des données,
+documentation, journaux, transparence, contrôle humain. Le **RGPD** (article 22) protège déjà
+la personne contre une décision entièrement automatisée qui l'affecte fortement, et la Cour
+de justice de l'UE a jugé qu'un client refusé a droit à une **explication compréhensible**
+(arrêt Dun & Bradstreet, 2025).
+
+**Sécurité.** **Trivy** cherche les failles connues (**CVE**) dans l'image ; on la reconstruit
+sur une base *distroless* (sans shell ni gestionnaire de paquets). **ModelScan** cherche du
+code caché dans les fichiers de modèles : un **pickle** peut exécuter du code au chargement,
+un fichier **ONNX** n'en contient pas. Dans Kubernetes : des droits minimaux (**RBAC**) et des
+secrets synchronisés depuis un coffre (**External Secrets Operator**).
+
+**Équité.** Un **attribut sensible** (âge, statut personnel, nationalité : la section
+`sensitive` de `dataset.yaml`) ne doit pas défavoriser. **Fairlearn** calcule le **taux de
+refus par groupe**, au seuil de décision réel du modèle. La **parité démographique** est
+l'écart entre ces taux ; la **règle des 4/5** exige que le groupe le moins favorisé garde au
+moins 80 % du taux d'acceptation de l'autre. Une **atténuation** réduit l'écart, toujours au
+prix d'un coût métier : c'est un compromis à chiffrer. Retirer la colonne ne suffit pas, car
+d'autres variables la trahissent (*proxy*). Donnez toujours la taille des groupes : sur 39
+personnes, un taux est très incertain.
+
+**Explicabilité.** **SHAP** donne, pour une décision, la contribution de chaque variable vers
+le refus ou l'accord ; ces contributions s'additionnent pour former le score. Globalement :
+quelles variables comptent le plus. Localement : « pourquoi cette demande est-elle refusée ? »,
+et un test **contrefactuel** (que se passerait-il si seul l'attribut sensible changeait ?).
+
+**Documentation.** La **Model Card** est la fiche d'identité du modèle : usage prévu, données,
+performances par groupe, limites et **usages interdits**. Elle est générée à partir des
+chiffres réels, jamais recopiée à la main.
+
+![De la chaîne MLOps aux preuves de conformité](img/01-preuves.png)
+
+| Mot | En une phrase |
+|---|---|
+| AI Act, haut risque | Règlement européen ; le scoring de crédit y est classé à haut risque (annexe III, 5 b). |
+| RGPD art. 22 | Droit de ne pas subir une décision entièrement automatisée aux effets importants. |
+| CVE, Trivy | Faille connue et numérotée ; l'outil qui les cherche dans l'image. |
+| Pickle, ONNX, ModelScan | Un pickle peut exécuter du code ; ONNX non ; ModelScan vérifie les fichiers de modèles. |
+| Attribut sensible | Caractéristique protégée déclarée dans `dataset.yaml` (`sensitive`). |
+| Taux de refus par groupe, parité, règle des 4/5 | Mesures d'équité, au seuil réel du modèle. |
+| Atténuation, proxy | Correction de l'écart (avec un coût) ; variable qui trahit l'attribut retiré. |
+| SHAP, contrefactuel | Contributions de chaque variable ; « et si seule cette valeur changeait ? ». |
+| Model Card | Fiche d'identité du modèle, générée à partir des chiffres réels. |
+
+> [!IMPORTANT]
+> **Au début de la séance (5 min)**
+>
+> ```bash
+> cd ~/mlops-cours-2026 && git switch main && git pull
+> git fetch upstream && git checkout upstream/main -- Makefile infra labs
+> git commit -m "Mise à jour du cours"     # « rien à commiter » : passez à la suite
+> make pf && curl -s localhost:5000/health; echo    # OK : MLflow répond
+> docker images | grep scoring-api           # l'image du Lab 4 est là
+> docker login dhi.io                        # identifiant Docker + personal access token
+> ```
+>
+> **Lab 5 ou Lab 6 pas terminé ?** Les étapes **1 à 6 et 9** n'ont besoin que de MLflow et de
+> l'image du Lab 4 : faites-les d'abord. Les étapes 7 et 8 (RBAC, ExternalSecret) modifient
+> l'InferenceService par Git et demandent les Labs 5 et 6.
+>
+> **Votre pull request va dans VOTRE repo** (*base repository* = `VOTRE_USER/mlops-cours-2026`),
+> pas dans le repo du cours.
+
 ## Plan du lab
 
 | # | Étape | Durée |
@@ -1799,7 +1872,7 @@ cp labs/m8-governance/starter/compliance-ai-act.md reports/compliance-ai-act.md
   audit annuel.
 
 > [!IMPORTANT]
-> **Où en est le calendrier de l'AI Act (octobre 2026) ?**
+> **Où en est le calendrier de l'AI Act (décembre 2026) ?**
 > Interdictions (art. 5) : applicables depuis le 2 février 2025. Modèles d'IA à usage général :
 > 2 août 2025. Transparence (art. 50) : 2 août 2026. Le règlement « Digital Omnibus »
 > (UE) 2026/1744, publié au Journal officiel le 24 juillet 2026, a **reporté** les obligations
@@ -1809,6 +1882,15 @@ cp labs/m8-governance/starter/compliance-ai-act.md reports/compliance-ai-act.md
 > Le report ne change rien au RGPD (art. 22 applicable depuis 2018) ni à la directive
 > (UE) 2023/2225 sur le crédit aux consommateurs, applicable à partir du 20 novembre 2026
 > (droit à une intervention humaine en cas d'évaluation automatisée de la solvabilité).
+> Le 19 mai 2026, la Commission a publié un **projet de lignes directrices** sur la
+> classification à haut risque (art. 6) : un système qui évalue la solvabilité reste à haut
+> risque même s'il fait aussi autre chose (par exemple, la tarification intégrée au même
+> processus) ; voir l'[analyse de William Fry](https://www.williamfry.com/knowledge/high-risk-ai-in-financial-services/).
+> Côté sécurité, le **Cyber Resilience Act** (règlement (UE) 2024/2847) impose depuis le
+> 11 septembre 2026 de signaler les vulnérabilités activement exploitées dans les produits
+> logiciels mis sur le marché de l'UE ; le reste (gestion des vulnérabilités, SBOM) s'applique
+> le 11 décembre 2027 ; voir le [NCSC irlandais](https://ncsc.gov.ie/cra/). Il vise les
+> produits, pas un service interne de la banque : à mentionner si le modèle était vendu.
 > Vérifiez toujours les dates à la source le jour où vous écrivez le rapport.
 
 Enfin, committez l'audit (sans les pickles de démonstration), poussez la branche et ouvrez la
@@ -1895,14 +1977,39 @@ kubectl get "$POD" -n scoring -o yaml | grep -c kube-api-access  # 0 : aucun jet
 | 15 | ExternalSecret synchronisé | `kubectl get externalsecret -n scoring` | `SecretSynced`, `True` | ☐ |
 | 16 | Rapport de conformité | `grep -c '^## ' reports/compliance-ai-act.md` | 5 sections + sources | ☐ |
 
+## Mission autonome (25 min, 2 points)
+
+**Un risque qui reste après le lab.**
+
+Après les étapes de ce lab, il reste forcément un risque : une vulnérabilité encore présente
+dans l'image, un groupe encore défavorisé, une explication que le client ne comprendrait pas,
+un droit trop large dans le cluster… Choisissez **un** risque concret, chiffrez-le, puis
+réduisez-le et mesurez l'effet. Mettez à jour la Model Card ou le rapport de conformité en
+conséquence.
+
+**Règles communes**
+- Aucun code n'est fourni : à vous de trouver la démarche. Documentation officielle des outils,
+  code des labs précédents et `--help` autorisés.
+- Durée visée : 25 minutes en binôme. Les deux noms figurent dans le compte rendu.
+- Livrable : `reports/mission-m8.md`, commité dans la PR du lab, avec quatre sections :
+  1. **Le problème** : ce que vous avez trouvé, en une ou deux phrases ;
+  2. **La démarche** : ce que vous avez essayé, y compris ce qui n'a pas marché ;
+  3. **La preuve** : les commandes et les sorties, **avant** et **après** votre changement ;
+  4. **Les limites** : ce que votre solution ne couvre pas.
+- Tout ce que vérifiait déjà `make check-m8` doit rester vert.
+
+**Notation (2 points)** : risque concret et chiffré (0,5) ; réduction mesurée avant/après
+(1) ; documents mis à jour, compromis expliqué (0,5).
+
 ## Critères d'évaluation (noté sur 10)
 
 | Critère | Description | Points |
 |---|---|---|
-| Sécurité | Trivy avant/après, image distroless construite (Python 3.12, non-root, sans shell), ModelScan interprété (codes retour, skops), RBAC et ExternalSecret appliqués. | 2,5 |
-| Équité | Mesures Fairlearn pour chaque attribut sensible de `dataset.yaml` au seuil du modèle, petits groupes signalés, atténuations comparées et compromis coût/équité argumenté (dont l'expérience « sans l'attribut »). | 2,5 |
-| Explicabilité | Importance globale + 3 explications locales cohérentes, motifs rédigés en clair, test contrefactuel interprété. | 2,5 |
-| Gouvernance | Model Card complète (11 sections, chiffres réels, usages interdits précis), rapport AI Act / RGPD daté et sourcé. | 2,5 |
+| Sécurité | Trivy avant/après, image distroless construite (Python 3.12, non-root, sans shell), ModelScan interprété (codes retour, skops), RBAC et ExternalSecret appliqués. | 2 |
+| Équité | Mesures Fairlearn pour chaque attribut sensible de `dataset.yaml` au seuil du modèle, petits groupes signalés, atténuations comparées et compromis coût/équité argumenté (dont l'expérience « sans l'attribut »). | 2 |
+| Explicabilité | Importance globale + 3 explications locales cohérentes, motifs rédigés en clair, test contrefactuel interprété. | 2 |
+| Gouvernance | Model Card complète (11 sections, chiffres réels, usages interdits précis), rapport AI Act / RGPD daté et sourcé. | 2 |
+| Mission autonome | Risque restant chiffré, réduit et mesuré, documents mis à jour (`reports/mission-m8.md`). | 2 |
 | **Total** | | **10** |
 
 ## Annexe — Troubleshooting
@@ -1924,6 +2031,8 @@ kubectl get "$POD" -n scoring -o yaml | grep -c kube-api-access  # 0 : aucun jet
 | ThresholdOptimizer : `not binary` ou forme inattendue | `predict_proba` ne renvoie pas `(n, 2)`. | Le modèle doit être un classifieur binaire (cible encodée 0/1 par `cfg.split_xy`). |
 | SHAP : `Additivity check failed in TreeExplainer` | Explainer « interventionnel » (avec données de fond) sur des arbres scikit-learn (SHAP 0.52). | `explain.py` utilise `shap.TreeExplainer(modèle)` sans données de fond (calcul exact sur les arbres). |
 | SHAP waterfall : `IndexError` ou valeurs 3D | Classifieur à deux sorties : valeurs `(n, colonnes, 2)`. | Prendre la classe positive (`sv[..., 1]`), comme dans `explain()`. |
+| Pas d'Application Argo CD ni de `k8s/overlays/prod` | Lab 6 non terminé. | Faire d'abord les étapes 1 à 6 et 9 ; les étapes 7 et 8 viendront une fois le Lab 6 fait. |
+| La PR n'apparaît pas dans votre repo | PR ouverte vers le repo du cours. | Fermer cette PR ; en ouvrir une avec *base repository* = votre repo. |
 | `RoleBinding` refusé ou sans effet | Namespace incorrect. | Le RoleBinding doit être dans le même namespace que le Role ; le sujet peut être d'un autre namespace. |
 | `kubectl patch isvc` sans effet durable | Argo CD (Lab 6) ré-applique le manifest de Git. | Modifier `k8s/overlays/prod/kustomization.yaml` (étape 7) et fusionner la PR du lab (étape 9). |
 | ISVC toujours sur `default` après la fusion | PR pas encore fusionnée dans `main`, Argo CD pas encore synchronisé, ou patch mal indenté (Application en erreur). | `kubectl kustomize k8s/overlays/prod \| grep serviceAccountName` ; `kubectl get application scoring-prod -n argocd` (`Synced`) ; annotation `refresh` de l'étape 9. |
@@ -1949,13 +2058,6 @@ kubectl get "$POD" -n scoring -o yaml | grep -c kube-api-access  # 0 : aucun jet
   (`runAsNonRoot`, `readOnlyRootFilesystem`, `capabilities.drop: [ALL]`).
 - **Suivi en production** : exporter les taux d'acceptation par groupe en métriques
   Prometheus (Lab 7) et alerter sur la dérive de l'équité.
-
-> [!NOTE]
-> **Prochaine étape**
-> Module 9 — LLMOps. Vous allez adapter tout ce qu'on a vu au cas des grands modèles de
-> langage : serving local, base vectorielle pour le RAG, observabilité des chaînes. Les
-> problématiques de gouvernance de ce module y sont encore plus critiques : hallucinations,
-> injections de prompt, confidentialité des documents.
 
 ## Vérification automatique
 
