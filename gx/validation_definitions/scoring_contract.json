@@ -1,0 +1,22 @@
+{
+  "data": {
+    "asset": {
+      "id": "edb96f26-7a38-4672-a0d8-9e087f2cc81e",
+      "name": "dataframe"
+    },
+    "batch_definition": {
+      "id": "f5aac9ca-e531-4807-9889-5bbd4553ea6d",
+      "name": "full"
+    },
+    "datasource": {
+      "id": "199953cb-09e7-4b5a-984d-6335305fb40d",
+      "name": "scoring"
+    }
+  },
+  "id": "4016e5a3-6fe5-482b-848d-fa9f7d5f596a",
+  "name": "scoring_contract",
+  "suite": {
+    "id": "d65400a7-7af0-4a2c-a208-ff84d26c786e",
+    "name": "scoring_contract"
+  }
+}
