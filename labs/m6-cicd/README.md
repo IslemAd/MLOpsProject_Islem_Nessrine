@@ -30,6 +30,80 @@ intervention humaine.*
 > - Une démo complète dérive → ré-entraînement → prod, et un rapport sur le temps du cycle et
 >   les points d'attention.
 
+## Les notions du lab en 10 minutes (à lire avant de commencer)
+
+Jusqu'au Lab 5, chaque mise en production passait par vos mains : `docker build`, `docker push`,
+`kubectl apply`, `kubectl patch`, depuis votre VM. Personne d'autre ne peut refaire exactement
+la même chose, rien ne vérifie le code avant qu'il parte, et le modèle, entraîné une fois au
+Lab 1, ne suit pas les clients qui changent. Ce lab supprime ces gestes manuels.
+
+![Le Lab 6 en un coup d'œil](img/00-lab6-flux.png)
+
+Trois chaînes automatiques se partagent le travail. La **CI** (*Continuous Integration*,
+GitHub Actions) vérifie chaque push et chaque pull request : lint, tests, construction de
+l'image, publication sur **GHCR**, le registry d'images de GitHub. Le **CD** (*Continuous
+Deployment*, Argo CD) met à jour le cluster. Le **CT** (*Continuous Training*) ré-entraîne le
+modèle quand les données dérivent. Elles ne communiquent que par **Git** : un runner GitHub ne
+peut pas joindre votre cluster kind, mais votre cluster peut lire GitHub.
+
+![Trois chaînes, un seul point de rencontre : Git](img/01-trois-chaines.png)
+
+Le déploiement suit le principe **GitOps** : Git décrit l'état voulu (quel tag d'image, quelle
+part du canary), et **Argo CD**, installé dans le cluster, relit Git toutes les 1 à 2 minutes
+(réglage du lab, étape 3.1), le compare à l'état réel et corrige l'écart. Avec l'option **selfHeal**, une modification faite à la main
+(`kubectl patch`) est annulée : un changement de production devient un **commit**, que l'on
+peut relire et annuler. Les manifests sont organisés avec **Kustomize** : une base commune et
+un *overlay* par environnement (`staging`, `prod`) qui ne contient que les différences.
+
+![GitOps : le cluster s'aligne sur Git](img/02-gitops.png)
+
+Enfin, le **CT** : un rapport **Evidently** compare un lot récent aux données d'entraînement ;
+s'il détecte une dérive, il appelle un **webhook** qui lance un pipeline **Kubeflow** de
+ré-entraînement. Une **gate**, comme au Lab 3, ne promeut le nouveau modèle que s'il fait mieux
+que le champion (métrique principale et coût métier). Le nouveau modèle n'arrive en production
+que lorsqu'un commit le dépose dans `packaging/model/` : il repasse alors par la CI, puis par
+un **canary**, comme au Lab 5.
+
+![Le ré-entraînement continu et sa gate](img/03-ct.png)
+
+| Mot | En une phrase |
+|---|---|
+| CI / CD / CT | Intégration, déploiement et ré-entraînement continus : trois chaînes automatiques. |
+| Workflow, job, runner | Un fichier YAML de `.github/workflows/` ; ses étapes ; la VM de GitHub qui les exécute. |
+| GHCR | `ghcr.io`, le registry d'images de GitHub : la CI y publie, le cluster y tire. |
+| GitOps | Git décrit l'état voulu ; on change la production par un commit, pas par `kubectl`. |
+| Argo CD, Application | L'outil GitOps dans le cluster ; une Application relie un dossier de Git à un namespace. |
+| Kustomize : base, overlay | Des manifests communs, et un petit dossier de différences par environnement. |
+| selfHeal | Argo CD annule toute modification du cluster qui n'est pas dans Git. |
+| Webhook | Une URL qui reçoit un événement (ici, une dérive) et déclenche le ré-entraînement. |
+| Gate | Un contrôle automatique qui bloque la promotion d'un modèle moins bon. |
+
+> [!IMPORTANT]
+> **Au début de la séance (5 min)**
+>
+> ```bash
+> cd ~/mlops-cours-2026 && git switch main && git pull
+> git fetch upstream && git checkout upstream/main -- Makefile infra labs
+> git commit -m "Mise à jour du cours"          # « rien à commiter » : passez à la suite
+> (cd infra/airflow && docker compose down)      # Airflow n'est pas utilisé ici (≈ 4 Go)
+> kubectl -n kubeflow scale deploy --all --replicas=1   # Kubeflow, mis en pause au Lab 5, repart
+> free -g && df -h /                              # ≥ 3 Go disponibles, ≥ 10 Go de disque libre
+> make pf && curl -s localhost:5000/health; echo  # OK : MLflow répond
+> kubectl get isvc -A                             # scoring-model du Lab 5 : READY True
+> git ls-files packaging/model                    # model.onnx et metadata.json du Lab 4
+> ```
+>
+> **Pas d'InferenceService `scoring-model` ?** Le Lab 5 n'est pas terminé. Faites d'abord les
+> étapes 1 et 2 de ce lab (tests et CI : elles n'utilisent pas le cluster), puis les étapes 1 à
+> 3 du Lab 5, puis revenez à l'étape 3. **`packaging/model` vide ?** Refaites l'étape 1 du Lab 4
+> (export ONNX) et commitez le dossier.
+>
+> **Sur un PC de 16 Go**, gardez la VM à 10 Go (`VM_MEMORY=10240`, Lab 5) : Argo CD ajoute
+> ≈ 500 Mo, et Kubeflow doit tourner pour le ré-entraînement.
+>
+> **Vos pull requests vont dans VOTRE repo** : sur GitHub, vérifiez que *base repository* est
+> `VOTRE_USER/mlops-cours-2026`, et non le repo du cours.
+
 ## Plan du lab
 
 | # | Étape | Durée |
@@ -492,8 +566,7 @@ spec:
 > Deux clés suffisent pour piloter la prod : l'image (`newName`/`newTag` dans
 > `kustomization.yaml`) et la part du canary (`canaryTrafficPercent` dans `canary.yaml`). Un
 > fichier = une décision : un `git log -- k8s/overlays/prod/canary.yaml` raconte l'historique
-> des promotions et des retours arrière. Le Lab 7 modifiera ce même fichier après analyse des
-> métriques.
+> des promotions et des retours arrière.
 
 Enfin les deux Applications Argo CD (on les appliquera à l'étape 4 ; ne remplacez
 `VOTRE_USER` qu'à ce moment-là) :
@@ -885,8 +958,8 @@ Ce qui a changé par rapport à l'ancien énoncé, et pourquoi :
 - **Actions à jour** : `actions/checkout@v7`, `docker/setup-buildx-action@v4`,
   `docker/login-action@v4`, `docker/build-push-action@v7` (dernières versions majeures,
   octobre 2026). Une action **tierce** est épinglée par SHA de commit, avec la version en
-  commentaire : un tag peut être déplacé par un attaquant, un SHA non (le Lab 8 revient sur
-  l'incident `trivy-action` de mars 2026). Astral ne publie d'ailleurs plus de tag majeur
+  commentaire : un tag peut être déplacé par un attaquant, un SHA non (voir l'incident
+  `trivy-action` de mars 2026). Astral ne publie d'ailleurs plus de tag majeur
   (`v10`) pour `setup-uv`.
 - **`uv sync` avec `UV_LOCKED=1`** : la CI installe exactement `uv.lock` et échoue s'il n'est
   plus à jour (plus de `pip install uv`, ni de Python 3.11).
@@ -1169,7 +1242,7 @@ kubectl get isvc scoring-model -n scoring -w      # Ctrl-C après le retour à 1
 
 > **Sortie attendue :** `PREV 50` / `LATEST 50` quelques secondes, puis, en moins de 70 s,
 > retour à `LATEST 100` : Argo CD a constaté l'écart avec Git et l'a annulé. Désormais, **tout
-> changement passe par un commit** (le Lab 8 le rappellera pour le ServiceAccount de l'API).
+> changement passe par un commit**.
 
 ## Étape 5/9 — Déclencher un déploiement par git push (10 min)
 
@@ -1222,7 +1295,7 @@ git switch main && git pull && git switch -c lab/m6-ct
 
 ### 6.1 Le principe
 
-Dans un vrai déploiement, un job de monitoring (Lab 7) compare régulièrement les données
+Dans un vrai déploiement, un job de monitoring compare régulièrement les données
 reçues en production aux données d'entraînement et émet un événement quand elles dérivent.
 Ici, on fabrique un lot « récent » avec une dérive, on le compare à la référence avec
 **Evidently 0.7**, et on envoie l'événement à un **webhook** qui décide de ré-entraîner.
@@ -1263,7 +1336,7 @@ Depuis la racine du repo, .env chargé, `make pf` et port-forward de KFP (8080) 
   simulate   fabrique un lot récent étiqueté, avec une dérive (data/drift/current.csv)
   detect     rapport Evidently 0.7 (référence = train.csv), rangé dans MLflow, puis POST
              de l'événement au webhook
-  send       POST d'un événement déjà calculé (fichier JSON, ex. produit par le Lab 7)
+  send       POST d'un événement déjà calculé (fichier JSON produit par un autre outil)
   serve      le webhook : décide, lance ct-pipeline dans KFP, suit le run et, si la gate
              a promu un nouveau @champion, lance la mise en production (pipelines/gitops.py)
 """
@@ -1300,7 +1373,7 @@ WEBHOOK_URL = os.getenv("CT_WEBHOOK_URL", f"http://localhost:{PORT}/drift")
 MIN_DRIFT_SHARE = float(os.getenv("CT_MIN_DRIFT_SHARE", "0.1"))  # >= 10 % des variables
 COOLDOWN_SECONDS = int(os.getenv("CT_COOLDOWN_SECONDS", "600"))
 AUTO_RELEASE = os.getenv("CT_AUTO_RELEASE", "1") == "1"  # mise en prod après promotion
-AUTO_PROMOTE = os.getenv("CT_AUTO_PROMOTE", "1") == "1"  # 0 : canary laissé au Lab 7
+AUTO_PROMOTE = os.getenv("CT_AUTO_PROMOTE", "1") == "1"  # 0 : canary laissé à 10 %
 LOCAL_CI = os.getenv("CT_LOCAL_CI", "0") == "1"  # 1 : build local au lieu de GitHub
 
 cfg = load_config()
@@ -1585,7 +1658,6 @@ Points clés :
 
 - **`detect`** produit l'événement (part et liste des variables en dérive) à partir du
   rapport Evidently, range rapport et lot dans MLflow (`data_uri = runs:/…`), puis l'envoie.
-  Le Lab 7 enverra le même événement depuis son job de monitoring.
 - **Le webhook décide** : seuil (`CT_MIN_DRIFT_SHARE`, 10 % des variables), un seul
   ré-entraînement à la fois, 10 min minimum entre deux (une alerte qui boucle ne lance pas
   dix pipelines). Le producteur rapporte, le webhook décide.
@@ -1915,7 +1987,7 @@ Ce qu'il faut retenir :
 > modèle sous le seuil ou plus coûteux que le champion ; (2) la mise en prod passe par Git,
 > donc par la CI (tests, test de fumée) puis par staging ; (3) la prod ne reçoit d'abord que
 > 10 % du trafic (étape 8). En production réelle, et pour un modèle de crédit (haut risque au
-> sens de l'AI Act, Lab 8), on ajouterait une validation humaine : le bot ouvre une PR au lieu
+> sens de l'AI Act), on ajouterait une validation humaine : le bot ouvre une PR au lieu
 > de pousser sur `main`.
 
 ### 7.2 Compiler et tester
@@ -2175,13 +2247,6 @@ uv run python -m pipelines.gitops promote --push
 | Promotion | `k8s/overlays/prod/canary.yaml` | `canaryTrafficPercent` | 100 |
 | Retour arrière | `k8s/overlays/prod/canary.yaml` | `canaryTrafficPercent` | 0 |
 
-> [!NOTE]
-> **Ce que le Lab 7 ajoutera**
-> Ici, c'est vous qui décidez de promouvoir. Au Lab 7, une analyse automatique comparera les
-> métriques Prometheus de la nouvelle révision et de la précédente (erreurs, latence,
-> distribution des scores), puis appellera les mêmes commandes : `canary 50`, `promote` ou
-> `rollback`. La décision reste un commit.
-
 ## Étape 9/9 — Démo de bout en bout + rapport (15 min)
 
 ### 9.1 Le bot en mode automatique
@@ -2197,8 +2262,8 @@ Après une promotion par la gate, le webhook appelle `gitops.release` : export d
 commit de `packaging/model/` (dans une copie de travail jetable, la vôtre n'est pas touchée),
 attente de la CI, vérification de staging (`/version` + prédiction), canary de 10 % en prod,
 **analyse naïve** (50 prédictions sur la nouvelle révision, aucune erreur tolérée), puis
-promotion à 100 % ou retour arrière. Le Lab 7 remplacera cette analyse naïve par une vraie
-comparaison de métriques (`CT_AUTO_PROMOTE=0` laisse alors le canary à 10 %).
+promotion à 100 % ou retour arrière. Cette analyse est volontairement naïve : que
+faudrait-il mesurer pour décider vraiment ? (`CT_AUTO_PROMOTE=0` laisse le canary à 10 %.)
 
 ### 9.2 Quatre terminaux
 
@@ -2314,13 +2379,41 @@ complet, et `make check-m6` se lance de là.
 make check-m6
 ```
 
+## Mission autonome (25 min, 4 points)
+
+**Une régression que votre chaîne ne voit pas.**
+
+Votre CI teste l'API et vos gates contrôlent le modèle. Trouvez une modification qui casse
+quelque chose d'important **et que la chaîne laisse pourtant passer jusqu'au déploiement** :
+une réponse de l'API qui change de format, un seuil de décision qui dérive, un champ qui
+disparaît…
+
+Faites-la sur une branche, montrez le run vert qui n'aurait pas dû l'être, puis ajoutez le
+contrôle qui la bloque (un test, une étape du workflow, une condition de gate). Montrez enfin
+le run rouge sur la même modification, et le run vert une fois la modification annulée.
+
+**Règles communes**
+- Aucun code n'est fourni : à vous de trouver la démarche. Documentation officielle des outils,
+  code des labs précédents et `--help` autorisés.
+- Durée visée : 25 minutes en binôme. Les deux noms figurent dans le compte rendu.
+- Livrable : `reports/mission-m6.md`, commité dans la PR du lab, avec quatre sections :
+  1. **Le problème** : ce que vous avez trouvé, en une ou deux phrases ;
+  2. **La démarche** : ce que vous avez essayé, y compris ce qui n'a pas marché ;
+  3. **La preuve** : les commandes et les sorties, **avant** et **après** votre changement ;
+  4. **Les limites** : ce que votre solution ne couvre pas.
+- Tout ce que vérifiait déjà `make check-m6` doit rester vert.
+
+**Notation (4 points)** : régression crédible et dangereuse en production (1) ; preuve qu'elle
+passait (1) ; contrôle ajouté qui la bloque, run rouge à l'appui (1,5) ; limites (0,5).
+
 ## Critères d'évaluation (noté sur 20)
 
 | Critère | Description | Points |
 |---|---|---|
-| CI GitHub Actions | Workflow au vert : lint, tests (API avec mini-modèle, manifests, CT), build, test de fumée, push GHCR, déploiement de staging par commit. | 6 |
-| CD avec Argo CD | Deux Applications synchronisées automatiquement (selfHeal), prod reprise sans rupture, canary et promotion par commits. | 6 |
-| CT fonctionnel | Webhook déclenché par un rapport Evidently, pipeline KFP avec gate (métrique + coût), nouveau modèle en prod sans intervention, rapport avec le temps du cycle. | 8 |
+| CI GitHub Actions | Workflow au vert : lint, tests (API avec mini-modèle, manifests, CT), build, test de fumée, push GHCR, déploiement de staging par commit. | 5 |
+| CD avec Argo CD | Deux Applications synchronisées automatiquement (selfHeal), prod reprise sans rupture, canary et promotion par commits. | 5 |
+| CT fonctionnel | Webhook déclenché par un rapport Evidently, pipeline KFP avec gate (métrique + coût), nouveau modèle en prod sans intervention, rapport avec le temps du cycle. | 6 |
+| Mission autonome | Régression qui passait la chaîne, prouvée, puis bloquée par un contrôle ajouté (`reports/mission-m6.md`). | 4 |
 | **Total** | | **20** |
 
 ## Annexe — Troubleshooting
@@ -2332,6 +2425,9 @@ make check-m6
 | Actions : `uv sync` échoue, `The lockfile needs to be updated` | `pyproject.toml` modifié sans `uv lock`. | `uv lock` en local, commiter `uv.lock`. |
 | Actions : le job `deploy-staging` échoue au push | Commit concurrent, ou branche `main` protégée. | Relancer le job (il fait `git pull --rebase`) ; autoriser `github-actions[bot]` à contourner la règle, ou passer par une PR. |
 | La CI ne se déclenche pas | Fichier hors des `paths`, ou Actions désactivées sur le fork. | Onglet Actions > activer ; `workflow_dispatch` pour un lancement manuel. |
+| Webhook ou `make kfp-ui` : `Connection refused`, pods `kubeflow` à 0/0 | Kubeflow encore en pause depuis le Lab 5. | `kubectl -n kubeflow scale deploy --all --replicas=1`, attendre `kubectl -n kubeflow get pods` tous `Running`, puis `make kfp-ui`. |
+| La PR n'apparaît pas dans votre repo, ou la CI ne tourne pas | PR ouverte vers le repo du cours (`base repository`). | Fermer cette PR ; en ouvrir une nouvelle avec `base repository` = votre repo (`https://github.com/VOTRE_USER/mlops-cours-2026/compare/main...lab/m6-cicd`). |
+| Pods `Pending` / `OOMKilled`, VM qui rame ou plante | Mémoire insuffisante (Argo CD + KServe + KFP). | Airflow arrêté ; VM à 10 Go sur un PC de 16 Go (`VM_MEMORY=10240`) ; fermer navigateur et Teams côté Windows ; `free -g`. |
 | `git push` refusé : `fetch first` | La CI ou le bot ont poussé entre-temps. | `git pull --rebase --autostash` puis `git push`. |
 | Argo CD : Application `Unknown`, `repository not found` | `repoURL` encore à `VOTRE_USER`, ou fork privé. | Corriger `k8s/argocd-app.yaml` et réappliquer ; fork public. |
 | Argo CD : `OutOfSync` mais aucune différence visible | Réconciliation pas encore passée, ou ressource modifiée hors Git. | Attendre 60 s ; `kubectl annotate application <app> -n argocd argocd.argoproj.io/refresh=hard --overwrite`. |
@@ -2349,13 +2445,6 @@ make check-m6
 | `release` : `Délai dépassé : CI GitHub Actions du commit …` | CI rouge ou très lente. | `gh run view --log-failed` ; corriger puis relancer `uv run python -m pipelines.gitops release`. |
 | Staging ne répond pas (`servi : None`) | Scale-to-zero : premier démarrage, ou révision en échec. | Relancer `gitops status` ; `kubectl get isvc -n scoring-staging`. |
 
-> [!NOTE]
-> **Prochaine étape**
-> Module 7 — Monitoring et observabilité ML. Vous allez instrumenter l'API avec Prometheus et
-> Grafana, surveiller la dérive avec Evidently en continu, et analyser automatiquement le
-> canary pour décider de la promotion ou du retour arrière. La dérive de ce lab sera alors
-> mesurée sur le trafic, et non simulée.
-
 ## Pour aller plus loin
 
 - **Tester la gate** : `simulate --shuffle-labels` mélange les étiquettes du lot récent ;
@@ -2366,8 +2455,7 @@ make check-m6
   le rapport de la gate en description ; la prod n'avance qu'au merge.
 - **App of apps** : une Application Argo CD qui gère `k8s/argocd-app.yaml` lui-même.
 - **Bot dans le cluster** : le webhook en Deployment, avec une GitHub App limitée au dépôt.
-- **Promotion progressive** : 10 → 50 → 100 % avec une pause et une analyse à chaque palier
-  (Lab 7).
+- **Promotion progressive** : 10 → 50 → 100 % avec une pause et une analyse à chaque palier.
 - **Extensions du mini-projet** liées à ce lab : `retrain-planifie` (ré-entraînement planifié),
   `shadow`, `ab-test`, `drift-predictions` (catalogue : `labs/m10-capstone/README.md`).
 

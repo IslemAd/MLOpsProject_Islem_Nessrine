@@ -43,6 +43,95 @@ installe les signaux avant-coureurs : santé du service, distribution des scores
 > - Un canary KServe analysé par les métriques : promotion ou rollback décidé et appliqué
 >   par Git.
 
+## Les notions du lab en 10 minutes (à lire avant de commencer)
+
+Depuis le Lab 6, une nouvelle version part en production sans intervention humaine. Il faut
+donc savoir, sans regarder à la main, si ce qui tourne va bien. Or un modèle qui se dégrade ne
+plante pas : il répond `200 OK`, vite, avec des scores plausibles. Ce lab installe les
+instruments qui le voient.
+
+![Le Lab 7 en un coup d'œil](img/00-lab7-flux.png)
+
+On surveille **deux familles de signaux**. Les « 4 signaux d'or » du service (latence,
+trafic, erreurs, saturation) disent si le **service** va bien. Les signaux **du modèle**
+(distribution des scores, taux de refus global et par groupe, dérive des variables d'entrée)
+disent si le **modèle** se comporte comme prévu. Un modèle qui refuse soudain 90 % des demandes
+garde des signaux d'or parfaitement verts.
+
+**Prometheus** va lire (*scrape*), toutes les 15 secondes, la page `/metrics` de chaque pod
+désigné par un **PodMonitor**, et garde les valeurs dans le temps. **Grafana** les dessine,
+**Alertmanager** envoie les alertes. Trois types de métriques : le **Counter** (ne fait que
+monter : les prédictions), l'**Histogram** (valeurs rangées par tranches : latence, scores) et
+la **Gauge** (monte et descend : le score de dérive). On les interroge en **PromQL** :
+`rate()` donne la vitesse d'un compteur, `histogram_quantile(0.95, …)` le P95.
+
+La **dérive** des variables d'entrée est calculée par **Evidently** dans un **CronJob**
+(toutes les 15 minutes) : il compare les demandes de la dernière heure, relues dans **Loki**
+(où **Alloy** envoie les journaux des pods), aux données d'entraînement versionnées par DVC,
+avec le **PSI** (> 0,25 = dérive). Un job qui s'arrête ne peut pas être scrapé : il dépose ses
+résultats dans le **Pushgateway**, que Prometheus lit.
+
+![Qui produit quoi, qui lit quoi](img/01-architecture.png)
+
+Les alertes ne portent pas sur des seuils bruts (« latence > 200 ms ») mais sur un **SLO**,
+un objectif de service : 99,5 % des requêtes sans erreur sur 30 jours, soit un **budget
+d'erreur** de 0,5 %. On alerte quand ce budget part trop vite : c'est le **burn rate**. Chaque
+alerte pointe vers un **runbook**, la fiche qui dit quoi faire.
+
+![SLO, budget d'erreur et burn rate](img/02-budget.png)
+
+Enfin, ces mêmes métriques, étiquetées par **révision**, permettent de décider un **canary**
+sur des faits (étape 10) : un script compare la nouvelle version à la stable (erreurs, P95,
+distribution des scores, taux de refus) et décide promotion ou retour arrière, appliqué par
+un commit comme au Lab 6.
+
+| Mot | En une phrase |
+|---|---|
+| Scrape, PodMonitor | Prometheus va lire `/metrics` ; le PodMonitor lui dit quels pods lire. |
+| Counter, Histogram, Gauge | Monte seulement ; rangé par tranches ; monte et descend. |
+| PromQL, `rate()`, `histogram_quantile()` | Le langage de requête ; vitesse d'un compteur ; percentile (P95). |
+| Cardinalité | Une série par combinaison d'étiquettes : jamais de valeur libre dans une étiquette. |
+| PSI | Écart entre deux distributions : < 0,1 stable, > 0,25 dérive. |
+| CronJob, Pushgateway | Calcul lancé régulièrement ; boîte aux lettres où il dépose ses résultats. |
+| Loki, Alloy | Stockage des logs ; collecteur des logs de chaque pod. |
+| SLI, SLO, budget d'erreur | Ce qu'on mesure ; l'objectif ; ce qu'on a le droit de rater. |
+| Burn rate | Vitesse de consommation du budget (14,4 = budget du mois épuisé en 2 jours). |
+| Runbook | La fiche « que faire » attachée à chaque alerte. |
+
+> [!IMPORTANT]
+> **Au début de la séance (5 min)**
+>
+> ```bash
+> cd ~/mlops-cours-2026 && git switch main && git pull
+> git fetch upstream && git checkout upstream/main -- Makefile infra labs
+> git commit -m "Mise à jour du cours"            # « rien à commiter » : passez à la suite
+> (cd infra/airflow && docker compose down)        # Airflow n'est pas utilisé ici
+> kubectl -n kubeflow scale deploy --all --replicas=0   # pause jusqu'à l'étape 9
+> free -g && df -h /                                # ≥ 3 Go disponibles, ≥ 10 Go de disque libre
+> kubectl get isvc -A                               # scoring-model : READY True
+> kubectl get applications -n argocd 2>/dev/null    # Lab 6 : Synced / Healthy
+> ```
+>
+> **Le Lab 6 n'est pas terminé (pas d'Argo CD) ?** Priorité : finir les étapes 1 à 5 du
+> Lab 6, il est noté et le Lab 7 s'appuie dessus. Si vous êtes bloqués, les étapes 1 et 3 à 8
+> de ce lab se font quand même : à l'étape 2, remplacez la CI et le canary par un déploiement
+> à la main, comme au Lab 5 (seulement **sans** Argo CD, qui annulerait la modification) :
+>
+> ```bash
+> MODEL_VERSION=$(uv run python -c \
+>     "import json; print(json.load(open('packaging/model/metadata.json'))['model_version'])")
+> docker build -f packaging/Dockerfile -t localhost:5001/scoring-api:1.1.0 \
+>     --build-arg VERSION=1.1.0 --build-arg MODEL_VERSION="$MODEL_VERSION" .
+> docker push localhost:5001/scoring-api:1.1.0
+> kubectl patch isvc scoring-model -n scoring --type json -p \
+>     '[{"op":"replace","path":"/spec/predictor/containers/0/image","value":"localhost:5001/scoring-api:1.1.0"}]'
+> ```
+>
+> Les étapes 9.4 (ré-entraînement) et 10 (canary par Git) attendent le Lab 6.
+>
+> **Vos deux pull requests vont dans VOTRE repo** (*base repository* =
+> `VOTRE_USER/mlops-cours-2026`), pas dans le repo du cours.
+
 ## Plan du lab
 
 | # | Étape | Durée |
@@ -184,7 +273,7 @@ relira (étape 6) : c'est le « 4e pilier » de l'observabilité ML, les événe
 > Une demande de crédit décrit une personne (âge, situation familiale, nationalité). La
 > journaliser est légitime pour surveiller le modèle, à condition de le limiter : rétention
 > courte (72 h dans Loki, étape 7), accès restreint, pas d'identifiant direct (l'API n'en
-> reçoit pas). `LOG_PREDICTIONS=false` coupe le journal. Le Lab 8 revient sur le RGPD.
+> reçoit pas). `LOG_PREDICTIONS=false` coupe le journal.
 
 ### 1.3 Modifier `packaging/app/serve.py`
 
@@ -282,7 +371,7 @@ SCORES = Histogram(
 )
 GROUP_PREDICTIONS = Counter(
     "ml_predictions_by_group_total",
-    "Décisions par groupe d'un attribut sensible de dataset.yaml (équité, Lab 8)",
+    "Décisions par groupe d'un attribut sensible de dataset.yaml (équité)",
     ["attribute", "group", "outcome"],
     registry=REGISTRY,
 )
@@ -312,7 +401,7 @@ _known_groups: dict[str, set[str]] = {s.column: set() for s in SENSITIVE}
 
 
 def group_of(s, value: Any) -> str:
-    """Groupe d'une valeur, avec le découpage du Lab 8 (SensitiveAttribute.groups).
+    """Groupe d'une valeur, avec le découpage de dataset.yaml (SensitiveAttribute.groups).
 
     Réécrit sans pandas : pd.cut coûte ~0,6 ms par appel, six fois l'inférence ONNX.
     bins=[0, 25, 120] et right=False : [0, 25) -> labels[0], [25, 120) -> labels[1].
@@ -495,7 +584,7 @@ Ce qui a changé par rapport au Lab 6 :
   (`/predict`, jamais l'URL brute) et le code de réponse : les erreurs de validation (`422`)
   sont un signal de qualité de données, les `5xx` un signal de disponibilité.
 - **`observe()`** alimente les métriques métier et le journal. Le découpage par groupe
-  (`group_of`) reproduit exactement celui du Lab 8 (`SensitiveAttribute.groups`) mais sans
+  (`group_of`) reproduit exactement celui de `dataset.yaml` (`SensitiveAttribute.groups`) mais sans
   pandas : `pd.cut` coûte 0,6 ms par appel, six fois l'inférence ONNX.
 - **Un registre propre au module** (`REGISTRY`, avec les métriques du processus : mémoire,
   CPU, version de Python) plutôt que le registre global de `prometheus-client` : les tests du
@@ -562,8 +651,8 @@ uv run pytest tests/test_monitoring.py -v
 
 > **Sortie attendue :** `13 passed`. Les trois premiers tests interrogent l'API en mémoire
 > (`TestClient`) : `/metrics` répond `200` (pas de redirection), les métriques métier sont
-> présentes, une requête invalide est comptée en `422`, et les groupes de l'API sont ceux du
-> Lab 8. Ils servent le vrai modèle (`packaging/model/`), ou le mini-modèle des tests du
+> présentes, une requête invalide est comptée en `422`, et les groupes de l'API sont ceux de
+> `dataset.yaml`. Ils servent le vrai modèle (`packaging/model/`), ou le mini-modèle des tests du
 > Lab 6 si ceux-ci ont déjà importé l'API (`uv run pytest` lance tout : une quarantaine de
 > tests). Les suivants testent le générateur de trafic et l'analyse de canary (étapes 5 et
 > 10). Ils tournent aussi dans la CI du Lab 6 : une régression d'observabilité bloque désormais
@@ -2201,22 +2290,52 @@ puis `git switch main && git pull` : `make check-m7` se lance de là.
 | 15 | Canary analysé | `reports/m7/canary-analysis.md` | décision appliquée par commit | ☐ |
 | 16 | Rapport | `reports/rapport-m7.md` | 6 sections remplies | ☐ |
 
+## Mission autonome (25 min, 4 points)
+
+**Un incident invisible sur vos tableaux de bord.**
+
+Imaginez une panne que vos métriques, vos alertes et votre dashboard ne détectent pas
+aujourd'hui : l'API répond 200 mais toujours le même score, un groupe de clients reçoit
+soudain beaucoup plus de refus, une variable arrive vide et prend une valeur par défaut…
+
+Provoquez-la sur votre cluster, montrez qu'aucune alerte ne se déclenche, puis ajoutez ce qui
+la rend visible : une métrique, une règle d'alerte avec son runbook, ou un panneau Grafana.
+Rejouez l'incident et montrez l'alerte qui se déclenche, puis qui se résout.
+
+**Règles communes**
+- Aucun code n'est fourni : à vous de trouver la démarche. Documentation officielle des outils,
+  code des labs précédents et `--help` autorisés.
+- Durée visée : 25 minutes en binôme. Les deux noms figurent dans le compte rendu.
+- Livrable : `reports/mission-m7.md`, commité dans la PR du lab, avec quatre sections :
+  1. **Le problème** : ce que vous avez trouvé, en une ou deux phrases ;
+  2. **La démarche** : ce que vous avez essayé, y compris ce qui n'a pas marché ;
+  3. **La preuve** : les commandes et les sorties, **avant** et **après** votre changement ;
+  4. **Les limites** : ce que votre solution ne couvre pas.
+- Tout ce que vérifiait déjà `make check-m7` doit rester vert.
+
+**Notation (4 points)** : incident réaliste et silencieux, prouvé (1) ; détection ajoutée et
+versionnée (1,5) ; alerte déclenchée puis résolue (1) ; runbook clair (0,5).
+
 ## Critères d'évaluation (noté sur 20)
 
 | Critère | Description | Points |
 |---|---|---|
-| Instrumentation API | Endpoint `/metrics`, compteurs + 2 histogrammes, labels pertinents et bornés, groupes sensibles, tests | 4 |
-| Stack Prometheus/Grafana | Stack installée, PodMonitor scrape chaque révision, dashboard versionné et complet | 4 |
-| Evidently en continu | CronJob fonctionnel sur les vraies demandes, référence DVC, métriques dans Prometheus | 4 |
+| Instrumentation API | Endpoint `/metrics`, compteurs + 2 histogrammes, labels pertinents et bornés, groupes sensibles, tests | 3 |
+| Stack Prometheus/Grafana | Stack installée, PodMonitor scrape chaque révision, dashboard versionné et complet | 3 |
+| Evidently en continu | CronJob fonctionnel sur les vraies demandes, référence DVC, métriques dans Prometheus | 3 |
 | Alertes SLO | Alertes pertinentes (burn rate, drift, taux de refus) avec runbook, routage par sévérité | 3 |
 | Canary analysé | Garde-fous compris, décision appliquée par Git, rollback démontré | 2 |
-| Rapport + démo | Captures, analyse, démo drift → alerte → ré-entraînement complète | 3 |
+| Rapport + démo | Captures, analyse, démo drift → alerte → ré-entraînement complète | 2 |
+| Mission autonome | Incident silencieux provoqué, rendu visible (métrique, alerte, runbook), alerte déclenchée puis résolue (`reports/mission-m7.md`). | 4 |
 | **Total** | | **20** |
 
 ## Annexe — Troubleshooting
 
 | Symptôme | Cause probable | Solution |
 |---|---|---|
+| `kubectl patch` de l'image annulé au bout de quelques secondes | Argo CD (Lab 6) gère l'InferenceService (selfHeal). | Avec Argo CD, déployer par la CI et `pipelines.gitops` (étape 2) ; le déploiement à la main n'est prévu que sans Argo CD. |
+| Étape 9.4 : le webhook ou `make kfp-ui` ne répond pas | Kubeflow encore en pause (début de séance). | `kubectl -n kubeflow scale deploy --all --replicas=1`, attendre les pods `Running`. |
+| La PR n'apparaît pas dans votre repo, ou la CI ne tourne pas | PR ouverte vers le repo du cours. | Fermer cette PR ; en ouvrir une avec *base repository* = votre repo. |
 | Pods de kube-prom-stack `OOMKilled` | RAM insuffisante. | Réduire `retention` de Prometheus à 6h, mettre KFP en pause, augmenter la RAM de Docker à 12 Go. Ne pas recréer le cluster. |
 | node-exporter en `CreateContainerError` : `not a shared or slave mount` | Docker Desktop : racine du nœud kind non partagée. | `prometheus-node-exporter.hostRootFsMount.enabled: false` (déjà dans `values-monitoring.yaml`), puis `make monitoring`. |
 | `make monitoring` : `context deadline exceeded` | Images longues à tirer (première installation). | Relancer `make monitoring` (idempotent) ; `kubectl get pods -n monitoring -w`. |
@@ -2252,8 +2371,11 @@ puis `git switch main && git pull` : `make check-m7` se lance de là.
 - **Drift des prédictions et performance** : surveiller la distribution des scores avec
   Evidently, puis joindre les labels réels quand ils arrivent (des mois plus tard) pour
   mesurer la performance (extension `drift-predictions` du projet).
-- **Histogrammes natifs** (Prometheus 3) : des quantiles précis sans choisir les bornes à
-  l'avance.
+- **Histogrammes natifs** : des quantiles précis sans choisir les bornes à l'avance. Stables
+  depuis Prometheus 3.8 (activation par `scrape_native_histograms: true` dans la configuration
+  de scrape) ; Kubernetes 1.37 les active par défaut pour les métriques de ses composants.
+  Références : [spécification Prometheus](https://prometheus.io/docs/specs/native_histograms/),
+  [blog Kubernetes, sept. 2026](https://kubernetes.io/blog/2026/09/11/kubernetes-v1-37-native-histograms-beta/).
 - **Grafana Alerting** : une alternative à Alertmanager, pratique pour alerter sur des requêtes
   Loki (taux d'erreurs dans les logs).
 
@@ -2285,10 +2407,3 @@ Le script `labs/m7-monitoring/check.sh` vérifie, sans rien modifier et sans por
 
 Variables optionnelles : `NS`, `ISVC`, `MON_NS`, `REGISTRY`. Code retour = nombre de
 vérifications en échec.
-
-> [!NOTE]
-> **Prochaine étape**
-> Module 8 — Gouvernance, sécurité, fairness. Vous allez scanner votre image avec Trivy et
-> votre modèle avec ModelScan, mesurer les disparités de décision par groupe sensible avec
-> Fairlearn (celles que le dashboard suit déjà en production), expliquer les refus avec SHAP
-> et produire une Model Card complète.
