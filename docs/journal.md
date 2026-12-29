@@ -35,3 +35,11 @@ Mode d'emploi (à garder en tête du fichier) :
 - **Prochaine étape :**
 
 -->
+
+## S5 — 2026-12-29 — Lab 4 : packaging du modèle
+
+- **Pilote / copilote :** Islem et Nessrine (rôles à confirmer).
+- **Fait :** export ONNX du modèle MLflow v16, création de l'API FastAPI, comparaison des trois images Docker, benchmark des latences, scans Trivy et ModelScan, publication dans le registry local. Validation 16/16.
+- **Mission autonome :** réduction de la taille de l'image de 536 Mo à 364 Mo (-32,1 %), avec des prédictions identiques et un utilisateur non-root.
+- **Bloqué / appris :** ralentissement de la VM et saturation du disque ; sauvegarde du travail et nettoyage du cache Docker inutilisé.
+- **Prochaine étape :** relecture et fusion de la PR, puis Lab 5 — Serving.
